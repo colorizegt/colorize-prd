@@ -1,0 +1,22 @@
+{
+    'name': 'Colorize Connect',
+    'version': '17.0.1.0.0',
+    'summary': 'Sistema de gestion para distribuidores Colorize',
+    'author': 'NANO PAINT, S.A.',
+    'category': 'Sales',
+    'license': 'LGPL-3',
+    'depends': [
+        'base',
+        'account',
+        'sale_management',
+        'stock',
+        'purchase',
+        'point_of_sale',
+        'multicert_felgt',
+        'pos_multicert_felgt',
+    ],
+    'data': [],
+    'installable': False,
+    'application': True,
+    'auto_install': False,
+}
