@@ -5,12 +5,14 @@
         <record id="rule_distributor_partner_read" model="ir.rule">
             <field name="name">Colorize Connect - Privacidad de contactos</field>
             <field name="model_id" ref="base.model_res_partner"/>
-            <field name="groups" eval="[(4, ref('colorize_connect.group_distributor'))]"/>
+            <field name="groups" eval="[(5, 0, 0)]"/>
             <field name="domain_force">
                 ['|', '|',
                 ('company_id', 'in', company_ids),
                 ('id', '=', user.partner_id.id),
                 ('id', 'in', user.company_ids.partner_id.ids)]
+                if user.has_group('colorize_connect.group_distributor')
+                else [(1, '=', 1)]
             </field>
             <field name="perm_read" eval="True"/>
             <field name="perm_write" eval="False"/>
@@ -21,10 +23,12 @@
         <record id="rule_distributor_partner_modify" model="ir.rule">
             <field name="name">Colorize Connect - Seguridad de modificación de contactos</field>
             <field name="model_id" ref="base.model_res_partner"/>
-            <field name="groups" eval="[(4, ref('colorize_connect.group_distributor'))]"/>
+            <field name="groups" eval="[(5, 0, 0)]"/>
             <field name="domain_force">
                 [('company_id', 'in', company_ids),
                 ('user_ids', '=', False)]
+                if user.has_group('colorize_connect.group_distributor')
+                else [(1, '=', 1)]
             </field>
             <field name="perm_read" eval="False"/>
             <field name="perm_write" eval="True"/>
