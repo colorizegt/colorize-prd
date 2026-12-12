@@ -1,6 +1,6 @@
 {
     'name': 'Colorize Connect',
-    'version': '17.0.1.0.0',
+    'version': '17.0.1.1.0',
     'summary': 'Sistema de gestion para distribuidores Colorize',
     'author': 'NANO PAINT, S.A.',
     'category': 'Sales',
@@ -12,10 +12,14 @@
         'stock',
         'purchase',
         'point_of_sale',
+        'mrp',
         'multicert_felgt',
         'pos_multicert_felgt',
     ],
-    'data': [],
+    'data': [
+        'security/groups.xml',
+        'security/record_rules.xml',
+    ],
     'installable': False,
     'application': True,
     'auto_install': False,
