@@ -1,43 +1,72 @@
 from odoo import models, _
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 from odoo.tools import float_compare
 
 
 class SaleOrder(models.Model):
     _inherit = 'sale.order'
 
-    def action_confirm(self):
-        for order in self:
-            company = order.company_id
-            currency = company.currency_id
+    def _get_colorize_credit_data(self):
+        self.ensure_one()
 
-            partner = order.partner_id.commercial_partner_id
-            partner = partner.sudo().with_company(company)
+        self.check_access_rights('read')
+        self.check_access_rule('read')
 
-            if not company.account_use_credit_limit:
-                continue
+        company = self.company_id
+        currency = company.currency_id
 
-            credit_limit = partner.credit_limit
+        if company not in self.env.companies:
+            raise AccessError(_(
+                "No tiene acceso a esta compania."
+            ))
 
-            if credit_limit <= 0:
-                continue
+        partner = self.partner_id.commercial_partner_id
+        partner = partner.sudo().with_company(company)
 
-            pending_credit = partner.credit
+        credit_limit = partner.credit_limit
+        pending_credit = partner.credit
 
-            order_amount = order.currency_id._convert(
-                order.amount_total,
-                currency,
-                company,
-                order.date_order.date()
-            )
+        order_amount = self.currency_id._convert(
+            self.amount_total,
+            currency,
+            company,
+            self.date_order.date(),
+        )
 
-            total_credit = pending_credit + order_amount
+        total_credit = pending_credit + order_amount
 
-            if float_compare(
+        exceeded_amount = total_credit - credit_limit
+
+        requires_authorization = (
+            company.account_use_credit_limit
+            and credit_limit > 0
+            and float_compare(
                 total_credit,
                 credit_limit,
-                precision_rounding=currency.rounding
-            ) > 0:
+                precision_rounding=currency.rounding,
+            ) > 0
+        )
+
+        return {
+            'partner_name': partner.name,
+            'currency': currency.name,
+            'credit_limit': credit_limit,
+            'pending_credit': pending_credit,
+            'order_amount': order_amount,
+            'total_credit': total_credit,
+            'exceeded_amount': exceeded_amount,
+            'requires_authorization': requires_authorization,
+        }
+
+    def action_confirm(self):
+        for order in self:
+
+            order.check_access_rights('write')
+            order.check_access_rule('write')
+
+            credit = order._get_colorize_credit_data()
+
+            if credit['requires_authorization']:
 
                 raise UserError(_(
                     "COLORIZE - LIMITE DE CREDITO EXCEDIDO\n\n"
@@ -49,13 +78,35 @@ class SaleOrder(models.Model):
                     "Credito excedido: %.2f\n\n"
                     "Solicite autorizacion al encargado de creditos."
                 ) % (
-                    partner.name,
-                    credit_limit,
-                    currency.name,
-                    pending_credit,
-                    order_amount,
-                    total_credit,
-                    total_credit - credit_limit
+                    credit['partner_name'],
+                    credit['credit_limit'],
+                    credit['currency'],
+                    credit['pending_credit'],
+                    credit['order_amount'],
+                    credit['total_credit'],
+                    credit['exceeded_amount'],
                 ))
 
         return super().action_confirm()
+
+    def action_generate_credit_code(self):
+        self.ensure_one()
+
+        authorization_id, code = self.env[
+            'colorize.credit.authorization'
+        ]._generate_authorization(self)
+
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': _('Autorizacion de credito Colorize'),
+                'message': _(
+                    "Pedido: %s\n"
+                    "Codigo: %s\n"
+                    "Vigencia: 30 minutos."
+                ) % (self.name, code),
+                'type': 'success',
+                'sticky': True,
+            },
+        }
