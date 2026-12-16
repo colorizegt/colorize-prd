@@ -10,8 +10,11 @@
         'account',
         'sale_management',
     ],
-    'data': [],
+    'data': [
+        'security/credit_security.xml',
+    ],
     'installable': False,
     'application': True,
     'auto_install': False,
 }
+
