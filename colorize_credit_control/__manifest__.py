@@ -12,9 +12,9 @@
     ],
     'data': [
         'security/credit_security.xml',
+        'security/ir.model.access.csv',
     ],
     'installable': False,
     'application': True,
     'auto_install': False,
 }
-
