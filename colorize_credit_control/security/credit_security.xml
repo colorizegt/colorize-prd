@@ -14,4 +14,15 @@
                ref="module_category_credit_control"/>
     </record>
 
+    <record id="rule_credit_authorization_company"
+            model="ir.rule">
+        <field name="name">Colorize - Seguridad de autorizaciones por compania</field>
+        <field name="model_id"
+               ref="model_colorize_credit_authorization"/>
+        <field name="global" eval="True"/>
+        <field name="domain_force">
+            [('company_id', 'in', company_ids)]
+        </field>
+    </record>
+
 </odoo>
