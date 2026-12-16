@@ -1,4 +1,11 @@
-from odoo import fields, models
+import secrets
+
+from datetime import timedelta
+from werkzeug.security import generate_password_hash
+
+from odoo import api, fields, models, _
+from odoo.exceptions import AccessError, UserError
+from odoo.tools import float_compare
 
 
 class CreditAuthorization(models.Model):
@@ -102,3 +109,105 @@ class CreditAuthorization(models.Model):
         required=True,
         readonly=True,
     )
+
+    @api.model
+    def _generate_authorization(self, order):
+
+        if not self.env.user.has_group(
+            'colorize_credit_control.group_credit_approver'
+        ):
+            raise AccessError(_(
+                "No tiene permisos para autorizar creditos."
+            ))
+
+        order.ensure_one()
+        order.check_access_rights('read')
+        order.check_access_rule('read')
+
+        company = order.company_id
+
+        if company not in self.env.companies:
+            raise AccessError(_(
+                "No tiene acceso a esta compania."
+            ))
+
+        if order.state not in ('draft', 'sent'):
+            raise UserError(_(
+                "Solo se pueden autorizar cotizaciones pendientes."
+            ))
+
+        if not company.account_use_credit_limit:
+            raise UserError(_(
+                "El control de credito no esta habilitado."
+            ))
+
+        currency = company.currency_id
+
+        partner = order.partner_id.commercial_partner_id
+        partner = partner.sudo().with_company(company)
+
+        credit_limit = partner.credit_limit
+
+        if credit_limit <= 0:
+            raise UserError(_(
+                "El cliente no tiene un limite de credito positivo."
+            ))
+
+        pending_credit = partner.credit
+
+        order_amount = order.currency_id._convert(
+            order.amount_total,
+            currency,
+            company,
+            order.date_order.date(),
+        )
+
+        exceeded_amount = (
+            pending_credit + order_amount - credit_limit
+        )
+
+        if float_compare(
+            exceeded_amount,
+            0.0,
+            precision_rounding=currency.rounding,
+        ) <= 0:
+            raise UserError(_(
+                "Este pedido no requiere autorizacion de credito."
+            ))
+
+        code = str(secrets.randbelow(1000000)).zfill(6)
+
+        now = fields.Datetime.now()
+
+        authorization_model = self.sudo().with_company(company)
+
+        previous_authorizations = authorization_model.search([
+            ('order_id', '=', order.id),
+            ('company_id', '=', company.id),
+            ('state', '=', 'approved'),
+        ])
+
+        previous_authorizations.write({
+            'state': 'cancelled',
+            'code_hash': False,
+        })
+
+        authorization = authorization_model.create({
+            'order_id': order.id,
+            'company_id': company.id,
+            'partner_id': order.partner_id.id,
+            'currency_id': currency.id,
+            'amount_total': order_amount,
+            'exceeded_amount': exceeded_amount,
+            'approved_by': self.env.user.id,
+            'approved_at': now,
+            'expires_at': now + timedelta(minutes=30),
+            'code_hash': generate_password_hash(
+                code,
+                method='pbkdf2:sha256:600000',
+            ),
+            'failed_attempts': 0,
+            'state': 'approved',
+        })
+
+        return authorization.id, code
