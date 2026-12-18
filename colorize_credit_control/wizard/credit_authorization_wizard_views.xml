@@ -17,7 +17,7 @@
                 </div>
 
                 <group string="Información del cliente">
-                    <field name="order_id"/>
+                    <field name="order_id" force_save="1"/>
                     <field name="partner_id"/>
                 </group>
 
@@ -30,7 +30,7 @@
                 </group>
 
                 <group string="Autorización">
-                    <field name="authorization_code" password="True" placeholder="Ingrese el código de 6 dígitos"/>
+                    <field name="authorization_code" password="True" required="1" placeholder="Ingrese el código de 6 dígitos"/>
                     <field name="error_message" invisible="not error_message" class="text-danger"/>
                 </group>
 
