@@ -60,7 +60,6 @@ class CreditAuthorizationWizard(models.TransientModel):
 
     authorization_code = fields.Char(
         string='Codigo de autorizacion',
-        required=True,
         copy=False,
     )
 
@@ -99,3 +98,35 @@ class CreditAuthorizationWizard(models.TransientModel):
                 credit.get('exceeded_amount', 0.0),
                 0.0,
             )
+
+
+    def action_authorize(self):
+        self.ensure_one()
+
+        self.check_access_rights('write')
+        self.check_access_rule('write')
+
+        valid, message = (
+            self.order_id._action_confirm_with_credit_code(
+                self.authorization_code
+            )
+        )
+
+        self.write({
+            'authorization_code': False,
+            'error_message': False if valid else message,
+        })
+
+        if valid:
+            return {
+                'type': 'ir.actions.act_window_close',
+            }
+
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _('Autorizacion de credito Colorize'),
+            'res_model': self._name,
+            'res_id': self.id,
+            'view_mode': 'form',
+            'target': 'new',
+        }
