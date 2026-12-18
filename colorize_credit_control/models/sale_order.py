@@ -1,7 +1,13 @@
+from contextvars import ContextVar
+
 from odoo import models, _
 from odoo.exceptions import AccessError, UserError
 from odoo.tools import float_compare
 
+_credit_confirmation = ContextVar(
+    'colorize_credit_confirmation',
+    default=None,
+)
 
 class SaleOrder(models.Model):
     _inherit = 'sale.order'
@@ -66,7 +72,7 @@ class SaleOrder(models.Model):
 
             credit = order._get_colorize_credit_data()
 
-            if credit['requires_authorization']:
+            if credit['requires_authorization'] and _credit_confirmation.get() != (order.env.cr, order.id, order.env.uid):
 
                 raise UserError(_(
                     "COLORIZE - LIMITE DE CREDITO EXCEDIDO\n\n"
@@ -144,3 +150,49 @@ class SaleOrder(models.Model):
                 'default_order_id': self.id,
             },
         }
+
+
+    def _action_confirm_with_credit_code(self, code):
+        self.ensure_one()
+
+        self.check_access_rights('write')
+        self.check_access_rule('write')
+
+        self.flush_recordset()
+
+        self.env.cr.execute(
+            """
+            SELECT id
+            FROM sale_order
+            WHERE id = %s
+            FOR UPDATE
+            """,
+            (self.id,),
+        )
+
+        self.invalidate_recordset()
+        self.check_access_rule('write')
+
+        valid, message = self.env[
+            'colorize.credit.authorization'
+        ]._validate_authorization(self, code)
+
+        if not valid:
+            return False, message
+
+        token = _credit_confirmation.set(
+            (self.env.cr, self.id, self.env.uid)
+        )
+
+        try:
+            self.action_confirm()
+
+            if self.state != 'sale':
+                raise UserError(_(
+                    "El pedido no pudo confirmarse. "
+                    "Revise las demas autorizaciones pendientes."
+                ))
+        finally:
+            _credit_confirmation.reset(token)
+
+        return True, _("Pedido autorizado y confirmado.")
