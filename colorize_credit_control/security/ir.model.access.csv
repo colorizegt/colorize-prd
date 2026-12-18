@@ -1,2 +1,3 @@
 id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_colorize_credit_authorization_approver,Colorize Credit Authorization Approver,model_colorize_credit_authorization,colorize_credit_control.group_credit_approver,1,0,0,0
+access_colorize_credit_authorization_wizard_user,Colorize Credit Authorization Wizard User,model_colorize_credit_authorization_wizard,sales_team.group_sale_salesman,1,1,1,0
