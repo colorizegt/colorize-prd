@@ -110,3 +110,37 @@ class SaleOrder(models.Model):
                 'sticky': True,
             },
         }
+
+
+    def action_colorize_confirm(self):
+        self.ensure_one()
+
+        self.check_access_rights('write')
+        self.check_access_rule('write')
+
+        if self.state not in ('draft', 'sent'):
+            raise UserError(_(
+                "El pedido ya no esta pendiente."
+            ))
+
+        credit = self._get_colorize_credit_data()
+
+        if not credit['requires_authorization']:
+            return self.action_confirm()
+
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _('Autorizacion de credito Colorize'),
+            'res_model': 'colorize.credit.authorization.wizard',
+            'view_mode': 'form',
+            'views': [(
+                self.env.ref(
+                    'colorize_credit_control.view_colorize_credit_authorization_wizard_form'
+                ).id,
+                'form',
+            )],
+            'target': 'new',
+            'context': {
+                'default_order_id': self.id,
+            },
+        }
