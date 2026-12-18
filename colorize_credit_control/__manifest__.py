@@ -13,6 +13,8 @@
     'data': [
         'security/credit_security.xml',
         'security/ir.model.access.csv',
+        'wizard/credit_authorization_wizard_views.xml',
+        'views/sale_order_views.xml',
     ],
     'installable': False,
     'application': True,
