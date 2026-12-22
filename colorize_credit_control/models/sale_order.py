@@ -102,6 +102,7 @@ class SaleOrder(models.Model):
 
         requires_authorization = (
             company.account_use_credit_limit
+            and company.sudo().colorize_credit_control_enabled
             and credit_limit > 0
             and float_compare(
                 total_credit,
