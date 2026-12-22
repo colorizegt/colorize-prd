@@ -3,7 +3,7 @@
 {
     'name' : 'Sale Order Discount Approval App',
     'author': "Edge Technologies",
-    'version' : '17.0.1.0',
+    'version' : '17.0.1.1.0',
     'live_test_url':'https://youtu.be/zDiuk7LB5LI',
     "images":['static/description/main_screenshot.png'],
     'summary' : 'Sale discount approval workflow on sale order discount approval sales discount approval for sales order discount approval sale discount validation sale order discount validation sale discount double validation discount approval on sales order discount',
