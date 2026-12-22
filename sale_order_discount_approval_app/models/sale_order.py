@@ -182,7 +182,8 @@ class SaleOrder(models.Model):
 
     def _discount_requires_approval(self):
         self.ensure_one()
-
+        if not self.company_id.sudo().colorize_discount_control_enabled:
+            return False
         if (
             self.discount_approved
             and self.discount_approval_fingerprint
