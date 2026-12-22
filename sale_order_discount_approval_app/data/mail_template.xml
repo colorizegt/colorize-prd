@@ -1,36 +1,112 @@
-<?xml version="1.0" ?>
+<?xml version="1.0" encoding="UTF-8"?>
 <odoo>
-    <data noupdate='0'>
-        <!--Email template -->
-        <record id="discount_email_template_ids" model="mail.template">
-            <field name="name">Discount Approval Request</field>
-            <field name="model_id" ref="sale_order_discount_approval_app.model_sale_order"/>
-            <field name="email_from">{{(object.user_id.email_formatted or user_id.email_formatted)}}</field>
-            <field name="email_to">{{(object.email_id.email_formatted)}}</field>
-            <field name="subject">{{object.name}} Discount Approval Request</field>
-            <field name="body_html" type="html">
-                <div style="margin: 0px; padding: 0px;">
-                    <p style="margin: 0px; padding: 0px; font-size: 13px;">
-                        Hello
-                        <br /><br />
-                        New Sale Order <b> <t t-out="object.name"></t></b> Created With
-                        Discount by <t t-out="object.user_id.name"></t> need your approval on it.
-                        <br /><br />
-                        To Approve,Cancel Order,Click on the following link:
-                        <br></br>
-                        <br></br>
-                        <a t-att-href="'/web#view_type=form&amp;model=sale.order&amp;id=%s' % object.id" target="_blank" style="-webkit-user-select: none; padding: 5px 10px; font-size: 12px; line-height: 18px; color: #FFFFFF; border-color:#a24689; text-decoration: none; display: inline-block; margin-bottom: 0px; font-weight: 400; text-align: center; vertical-align: middle; cursor: pointer; white-space: nowrap; background-image: none; background-color: #a24689; border: 1px solid #a24689; border-radius:3px" class="o_default_snippet_text">
-                            Approve Order
-                        </a>
-                        <br></br>
-                        <br></br>
-                        <br></br>
-                        Thank You.
-                    </p>
-                </div>
+
+    <data noupdate="0">
+
+        <record id="discount_email_template_ids"
+                model="mail.template">
+
+            <field name="name">
+                COLORIZE - Solicitud de autorizacion de descuento
             </field>
-            <field name="report_template_ids" eval="[(4, ref('sale.action_report_saleorder'))]"/>
+
+            <field name="model_id"
+                   ref="sale.model_sale_order"/>
+
+            <field name="email_from">{{ object.user_id.email_formatted or user.email_formatted }}</field>
+
+            <field name="email_to">{{ object.email_id.email_formatted }}</field>
+
+            <field name="subject">COLORIZE - Autorizacion de descuento - {{ object.name }}</field>
+
+            <field name="body_html" type="html">
+
+                <div style="font-family: Arial, sans-serif; font-size: 14px; color: #333333;">
+
+                    <h2 style="color: #333333;">
+                        COLORIZE | Control de descuentos
+                    </h2>
+
+                    <p>
+                        Estimado(a)
+                        <strong>
+                            <t t-out="object.email_id.name"/>
+                        </strong>:
+                    </p>
+
+                    <p>
+                        Se ha generado una solicitud de
+                        autorizacion de descuento que requiere
+                        su revision.
+                    </p>
+
+                    <p>
+                        <strong>Pedido:</strong>
+                        <t t-out="object.name"/>
+                    </p>
+
+                    <p>
+                        <strong>Compania:</strong>
+                        <t t-out="object.company_id.name"/>
+                    </p>
+
+                    <p>
+                        <strong>Cliente:</strong>
+                        <t t-out="object.partner_id.name"/>
+                    </p>
+
+                    <p>
+                        <strong>Vendedor:</strong>
+                        <t t-out="object.user_id.name"/>
+                    </p>
+
+                    <p>
+                        <strong>Total del pedido:</strong>
+                        <t t-out="format_amount(object.amount_total, object.currency_id)"/>
+                    </p>
+
+                    <p>
+                        Por favor, revise los descuentos
+                        solicitados antes de autorizar el pedido.
+                    </p>
+
+                    <p style="margin: 25px 0;">
+
+                        <a t-att-href="object.get_base_url() + ('/web#id=%s&amp;model=sale.order&amp;view_type=form' % object.id)"
+                           target="_blank"
+                           style="background-color: #263238; color: #FFFFFF; padding: 12px 22px; border-radius: 5px; text-decoration: none;">
+
+                            Revisar solicitud
+
+                        </a>
+
+                    </p>
+
+                    <p>
+                        La autorizacion del descuento no sustituye
+                        la validacion del limite de credito del cliente.
+                    </p>
+
+                    <p>
+                        Atentamente,<br/>
+                        <strong>Control Comercial Colorize</strong>
+                    </p>
+
+                    <p style="font-size: 11px; color: #888888;">
+                        Notificacion automatica generada por Odoo.
+                    </p>
+
+                </div>
+
+            </field>
+
+            <field name="report_template_ids"
+                   eval="[(4, ref('sale.action_report_saleorder'))]"/>
+
             <field name="auto_delete" eval="True"/>
+
         </record>
+
     </data>
+
 </odoo>
