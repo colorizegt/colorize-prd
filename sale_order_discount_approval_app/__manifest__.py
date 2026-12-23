@@ -20,7 +20,6 @@
         'views/sale_order_view.xml',
         'views/res_company_views.xml',
     ],
-    ],
     'installable' : True,
     'auto_install' : False,
     'price': 9,
