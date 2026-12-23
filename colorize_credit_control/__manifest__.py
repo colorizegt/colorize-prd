@@ -1,9 +1,8 @@
-
 # -*- coding: utf-8 -*-
 
 {
     'name': 'Colorize Credit Control',
-    'version': '17.0.1.1.0',
+    'version': '17.0.1.2.0',
     'summary': 'Control de credito y autorizacion de ventas',
     'author': 'NANO PAINT, S.A.',
     'category': 'Sales',
@@ -19,6 +18,7 @@
         'security/ir.model.access.csv',
         'wizard/credit_authorization_wizard_views.xml',
         'views/sale_order_views.xml',
+        'views/res_company_views.xml',
     ],
     'installable': True,
     'application': True,
