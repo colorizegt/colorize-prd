@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="view_company_colorize_credit_control"
+            model="ir.ui.view">
+
+        <field name="name">res.company.colorize.credit.control</field>
+        <field name="model">res.company</field>
+
+        <field name="inherit_id"
+               ref="sale_order_discount_approval_app.view_company_colorize_discount_control"/>
+
+        <field name="arch" type="xml">
+
+            <xpath expr="//page[@name='colorize_commercial_control']"
+                   position="inside">
+
+                <group string="Control de credito"
+                       name="colorize_credit_settings">
+
+                    <field name="colorize_credit_control_enabled"/>
+
+                </group>
+
+            </xpath>
+
+        </field>
+
+    </record>
+
+</odoo>
