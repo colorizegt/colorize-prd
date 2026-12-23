@@ -3,7 +3,7 @@
 {
     'name' : 'Sale Order Discount Approval App',
     'author': "Edge Technologies",
-    'version' : '17.0.1.1.0',
+    'version': '17.0.1.2.0',
     'live_test_url':'https://youtu.be/zDiuk7LB5LI',
     "images":['static/description/main_screenshot.png'],
     'summary' : 'Sale discount approval workflow on sale order discount approval sales discount approval for sales order discount approval sale discount validation sale order discount validation sale discount double validation discount approval on sales order discount',
@@ -13,11 +13,13 @@
                         gets approval email with order link and they can approve the order.""",
     "license" : "OPL-1",
     'depends' : ['base','sale_management','account'],
-    'data' : [
+        'data' : [
         'security/groups.xml',
         'data/mail_template.xml',
         'views/res_users_view.xml',
         'views/sale_order_view.xml',
+        'views/res_company_views.xml',
+    ],
     ],
     'installable' : True,
     'auto_install' : False,
