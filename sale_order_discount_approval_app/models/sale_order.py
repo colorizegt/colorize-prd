@@ -1,3 +1,4 @@
+
 # -*- coding: utf-8 -*-
 
 import hashlib
@@ -182,8 +183,10 @@ class SaleOrder(models.Model):
 
     def _discount_requires_approval(self):
         self.ensure_one()
+
         if not self.company_id.sudo().colorize_discount_control_enabled:
             return False
+
         if (
             self.discount_approved
             and self.discount_approval_fingerprint
@@ -375,6 +378,30 @@ class SaleOrder(models.Model):
             'state': previous_state,
         })
 
+        # COLORIZE: Registro de autorizacion en el historial.
+
+        max_discount = max(
+            (
+                line.discount
+                for line in self.order_line
+                if not line.display_type
+            ),
+            default=0.0,
+        )
+
+        self.message_post(
+            body=(
+                "DESCUENTO AUTORIZADO | COLORIZE. "
+                "Autorizado por: %s. "
+                "Descuento máximo aprobado por línea: %.2f%%."
+            ) % (
+                self.env.user.name,
+                max_discount,
+            ),
+            message_type='comment',
+            subtype_xmlid='mail.mt_note',
+        )
+
         return True
 
     def action_discount_reset(self):
@@ -417,7 +444,3 @@ class SaleOrder(models.Model):
             ))
 
         return self.action_cancel()
-
-
-
-		
