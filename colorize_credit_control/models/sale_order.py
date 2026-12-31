@@ -1,20 +1,15 @@
-
 # -*- coding: utf-8 -*-
 
+import hashlib
+import json
 from contextvars import ContextVar
 
-from odoo import models, api, _
+from odoo import models, fields, api, _
 from odoo.exceptions import AccessError, UserError
-from odoo.tools import float_compare
 
 
-_credit_confirmation = ContextVar(
-    'colorize_credit_confirmation',
-    default=None,
-)
-
-_credit_standard_confirmation = ContextVar(
-    'colorize_credit_standard_confirmation',
+_discount_confirmation = ContextVar(
+    'discount_confirmation',
     default=None,
 )
 
@@ -22,192 +17,374 @@ _credit_standard_confirmation = ContextVar(
 class SaleOrder(models.Model):
     _inherit = 'sale.order'
 
+    state = fields.Selection(
+        selection_add=[
+            ('waiting for approval', 'Waiting For Approval'),
+        ],
+        ondelete={
+            'waiting for approval': 'set default',
+        },
+    )
+
+    email_id = fields.Many2one(
+        'res.users',
+        string='Request to Approve',
+        copy=False,
+    )
+
+    discount_company_approver_ids = fields.Many2many(
+        'res.users',
+        string='Encargados de autorizar descuentos',
+        compute='_compute_discount_company_approvers',
+        compute_sudo=True,
+        readonly=True,
+    )
+
+    discount_request_approver_ids = fields.Many2many(
+        'res.users',
+        'colorize_order_discount_approver_rel',
+        'order_id',
+        'user_id',
+        string='Encargados de esta solicitud',
+        readonly=True,
+        copy=False,
+    )
+
+    @api.depends('company_id', 'company_id.colorize_discount_approver_ids')
+    def _compute_discount_company_approvers(self):
+        for order in self:
+            order.discount_company_approver_ids = (
+                order.company_id.sudo().colorize_discount_approver_ids
+            )
+
+    discount_approved = fields.Many2one(
+        'res.users',
+        string='Discount Approved By',
+        readonly=True,
+        copy=False,
+    )
+
+    discount_approved_at = fields.Datetime(
+        readonly=True,
+        copy=False,
+    )
+
+    discount_approval_fingerprint = fields.Char(
+        readonly=True,
+        copy=False,
+    )
+
+    discount_request_fingerprint = fields.Char(
+        readonly=True,
+        copy=False,
+    )
+
+    discount_request_user_id = fields.Many2one(
+        'res.users',
+        readonly=True,
+        copy=False,
+    )
+
+    discount_previous_state = fields.Char(
+        readonly=True,
+        copy=False,
+    )
+
+    def _discount_protected_fields(self):
+        return {
+            'discount_approved',
+            'discount_approved_at',
+            'discount_approval_fingerprint',
+            'discount_request_fingerprint',
+            'discount_request_user_id',
+            'discount_previous_state',
+            'discount_request_approver_ids',
+        }
+
+    def _discount_clear_values(self):
+        values = {
+            name: False
+            for name in self._discount_protected_fields()
+        }
+        values['discount_request_approver_ids'] = [(5, 0, 0)]
+        return values
+
+    def _discount_lock_order(self):
+        self.ensure_one()
+        self.flush_recordset()
+        self.env.cr.execute(
+            "SELECT id FROM sale_order WHERE id = %s FOR UPDATE",
+            (self.id,),
+        )
+        if not self.env.cr.fetchone():
+            raise UserError(_("El pedido ya no existe."))
+        self.invalidate_recordset()
+
     @api.model_create_multi
     def create(self, vals_list):
+        protected = self._discount_protected_fields()
+        default_state = self.default_get(['state']).get(
+            'state', 'draft'
+        )
 
         for vals in vals_list:
-            state = vals.get('state')
-
-            if 'state' not in vals:
-                state = self.default_get(['state']).get('state')
-
-            if state == 'sale':
-                raise AccessError(_(
-                    "No puede crear directamente un pedido confirmado. "
-                    "Debe utilizar el proceso de confirmacion."
+            if vals.get('state', default_state) in (
+                'sale', 'waiting for approval'
+            ):
+                raise UserError(_(
+                    "El pedido debe crearse como cotizacion."
                 ))
+
+            for name in protected:
+                if vals.get(name):
+                    raise AccessError(_(
+                        "No puede asignar una autorizacion directamente."
+                    ))
+            if vals.get('discount_company_approver_ids'):
+                raise AccessError(_(
+                    "Los autorizadores se configuran en la compania."
+                ))
+            vals.pop('discount_company_approver_ids', None)
+            vals.update(self._discount_clear_values())
+            vals['email_id'] = False
 
         return super().create(vals_list)
 
     def write(self, vals):
+        if 'email_id' in vals and any(
+            order.email_id.id != (vals['email_id'] or False)
+            for order in self
+        ):
+            raise AccessError(_(
+                "Los autorizadores se configuran en la compania."
+            ))
+
+        if (
+            'discount_company_approver_ids' in vals
+            or self._discount_protected_fields().intersection(vals)
+        ):
+            raise AccessError(_(
+                "No puede modificar los datos de autorizacion directamente."
+            ))
+
+        if vals.get('state') == 'waiting for approval':
+            raise AccessError(_(
+                "Utilice el proceso de solicitud de autorizacion."
+            ))
 
         if vals.get('state') == 'sale':
+            confirmation = _discount_confirmation.get()
 
-            self.check_access_rights('write')
-            self.check_access_rule('write')
+            for order in self:
+                if order.state != 'sale':
+                    if (
+                        not confirmation
+                        or confirmation[0] != self.env.cr
+                        or confirmation[1] != self.env.uid
+                        or order.id not in confirmation[2]
+                    ):
+                        raise AccessError(_(
+                            "Utilice el proceso normal de confirmacion."
+                        ))
 
-            orders = self.filtered(
-                lambda order: order.state != 'sale'
-            )
+        if vals.get('state') in ('draft', 'sent'):
+            if any(
+                order.state == 'waiting for approval'
+                for order in self
+            ):
+                raise UserError(_(
+                    "Primero debe resolver la solicitud de descuento."
+                ))
 
-            if orders:
-
-                authorization = _credit_standard_confirmation.get()
-
-                if (
-                    not authorization
-                    or authorization[0] is not self.env.cr
-                    or authorization[1] != self.env.uid
-                    or not set(orders.ids).issubset(
-                        authorization[2]
-                    )
-                ):
-                    raise AccessError(_(
-                        "No puede confirmar directamente el pedido. "
-                        "Debe utilizar el proceso de autorizacion."
-                    ))
+        if vals.get('state') in ('draft', 'sent', 'cancel'):
+            vals = dict(vals)
+            vals.update(self._discount_clear_values())
 
         return super().write(vals)
 
-    def _get_colorize_credit_data(self):
+    def _discount_fingerprint(self, request_approver_ids=None):
         self.ensure_one()
 
-        self.check_access_rights('read')
-        self.check_access_rule('read')
-
-        company = self.company_id
-        currency = company.currency_id
-
-        if company not in self.env.companies:
-            raise AccessError(_(
-                "No tiene acceso a esta compania."
-            ))
-
-        partner = self.partner_id.commercial_partner_id
-        partner = partner.sudo().with_company(company)
-
-        credit_limit = partner.credit_limit
-        pending_credit = partner.credit
-
-        order_amount = self.currency_id._convert(
-            self.amount_total,
-            currency,
-            company,
-            self.date_order.date(),
-        )
-
-        total_credit = pending_credit + order_amount
-
-        exceeded_amount = total_credit - credit_limit
-
-        requires_authorization = (
-            company.account_use_credit_limit
-            and company.sudo().colorize_credit_control_enabled
-            and credit_limit > 0
-            and float_compare(
-                total_credit,
-                credit_limit,
-                precision_rounding=currency.rounding,
-            ) > 0
-        )
-
-        return {
-            'partner_name': partner.name,
-            'currency': currency.name,
-            'credit_limit': credit_limit,
-            'pending_credit': pending_credit,
-            'order_amount': order_amount,
-            'total_credit': total_credit,
-            'exceeded_amount': exceeded_amount,
-            'requires_authorization': requires_authorization,
+        data = {
+            'company': self.company_id.id,
+            'partner': self.partner_id.id,
+            'invoice_partner': self.partner_invoice_id.id,
+            'shipping_partner': self.partner_shipping_id.id,
+            'currency': self.currency_id.id,
+            'pricelist': self.pricelist_id.id,
+            'payment_term': self.payment_term_id.id,
+            'salesperson': self.user_id.id,
+            'approver': self.email_id.id,
+            'total': self.amount_total,
+            'lines': [
+                {
+                    'id': line.id,
+                    'product': line.product_id.id,
+                    'quantity': line.product_uom_qty,
+                    'uom': line.product_uom.id,
+                    'price': line.price_unit,
+                    'discount': line.discount,
+                    'taxes': sorted(line.tax_id.ids),
+                }
+                for line in self.order_line.sorted('id')
+                if not line.display_type
+            ],
         }
 
-    def _colorize_prepare_discount(self):
-        self.ensure_one()
+        # Preserve fingerprints created by the previous, single-approver flow.
+        if request_approver_ids is None:
+            request_approver_ids = self.discount_request_approver_ids.ids
+        if request_approver_ids:
+            data['request_approvers'] = sorted(request_approver_ids)
 
-        prepare_discount = getattr(
-            self,
-            '_discount_prepare_confirmation',
-            None,
+        payload = json.dumps(
+            data,
+            sort_keys=True,
+            separators=(',', ':'),
+        ).encode('utf-8')
+
+        return hashlib.sha256(payload).hexdigest()
+
+    def _discount_requires_approval(self):
+        self.ensure_one()
+        if not self.company_id.sudo().colorize_discount_control_enabled:
+            return False
+        if (
+            self.discount_approved
+            and self.discount_approval_fingerprint
+            == self._discount_fingerprint()
+        ):
+            return False
+
+        limit = self.env.user.sudo().allow_discount
+
+        if self.user_id:
+            limit = min(
+                limit,
+                self.user_id.sudo().allow_discount,
+            )
+
+        return any(
+            line.discount > limit
+            for line in self.order_line
+            if not line.display_type
         )
 
-        if prepare_discount:
-            return prepare_discount()
-
-        return False
-
-    def action_confirm(self):
+    def _discount_prepare_confirmation(self):
+        self.ensure_one()
 
         self.check_access_rights('write')
         self.check_access_rule('write')
+        self._discount_lock_order()
+        self.check_access_rule('write')
 
+        if self.state not in ('draft', 'sent'):
+            raise UserError(_(
+                "El pedido no esta pendiente de confirmacion."
+            ))
+
+        if not self._discount_requires_approval():
+            return False
+
+        company = self.company_id.sudo()
+        configured = company.colorize_discount_approver_ids
+
+        if not configured:
+            raise UserError(_(
+                "Configure los encargados de autorizar descuentos "
+                "en el control comercial de esta compania."
+            ))
+
+        eligible = self.env['res.users'].sudo().browse()
+
+        for approver in configured:
+            if (
+                not approver.active
+                or approver.share
+                or not approver.email
+                or company not in approver.company_ids
+                or approver.id in (self.env.uid, self.user_id.id)
+            ):
+                continue
+
+            approver_order = self.with_user(approver.id).with_context(
+                allowed_company_ids=[company.id]
+            )
+
+            if not approver_order.env.user.has_group(
+                'sale_order_discount_approval_app.discount_approval_manager'
+            ):
+                continue
+
+            try:
+                approver_order.check_access_rights('write')
+                approver_order.check_access_rule('write')
+            except AccessError:
+                continue
+
+            eligible |= approver
+
+        if not eligible:
+            raise UserError(_(
+                "No hay encargados de descuentos habilitados para "
+                "autorizar este pedido. Revise los permisos y la "
+                "configuracion de la compania. No se permite "
+                "autorizar descuentos propios."
+            ))
+
+        super(SaleOrder, self).write({
+            'discount_approved': False,
+            'discount_approved_at': False,
+            'discount_approval_fingerprint': False,
+            'discount_request_approver_ids': [(6, 0, eligible.ids)],
+            'discount_request_fingerprint':
+                self._discount_fingerprint(eligible.ids),
+            'discount_request_user_id': self.env.uid,
+            'discount_previous_state': self.state,
+            'state': 'waiting for approval',
+        })
+
+        template = self.env.ref(
+            'sale_order_discount_approval_app.discount_email_template_ids'
+        )
+
+        template.send_mail(
+            self.id,
+            force_send=False,
+            email_values={
+                'email_to': False,
+                'email_cc': False,
+                'recipient_ids': [(6, 0, eligible.partner_id.ids)],
+            },
+        )
+
+        return True
+
+    def action_confirm(self):
         for order in self:
+            order.check_access_rights('write')
+            order.check_access_rule('write')
 
             if order.state not in ('draft', 'sent'):
                 raise UserError(_(
-                    "El pedido no se encuentra en un estado "
-                    "valido para su confirmacion."
+                    "El pedido no esta pendiente de confirmacion."
                 ))
 
-        # Primero verificar el control de descuentos.
+        if len(self) > 1:
+            if any(
+                order._discount_requires_approval()
+                for order in self
+            ):
+                raise UserError(_(
+                    "Confirme individualmente los pedidos "
+                    "que requieren autorizacion de descuento."
+                ))
 
-        if len(self) == 1:
-
-            if self._colorize_prepare_discount():
+        elif self:
+            if self._discount_prepare_confirmation():
                 return True
 
-        elif len(self) > 1:
-
-            for order in self:
-
-                requires_discount = getattr(
-                    order,
-                    '_discount_requires_approval',
-                    None,
-                )
-
-                if requires_discount and requires_discount():
-                    raise UserError(_(
-                        "Uno o varios pedidos requieren autorizacion "
-                        "de descuento. Confirme los pedidos "
-                        "individualmente."
-                    ))
-
-        # Despues verificar el limite de credito.
-
-        for order in self:
-
-            credit = order._get_colorize_credit_data()
-
-            if (
-                credit['requires_authorization']
-                and _credit_confirmation.get() != (
-                    order.env.cr,
-                    order.id,
-                    order.env.uid,
-                )
-            ):
-
-                raise UserError(_(
-                    "COLORIZE - LIMITE DE CREDITO EXCEDIDO\n\n"
-                    "Cliente: %s\n"
-                    "Credito autorizado: %.2f %s\n"
-                    "Saldo pendiente: %.2f\n"
-                    "Nuevo pedido: %.2f\n"
-                    "Total comprometido: %.2f\n"
-                    "Credito excedido: %.2f\n\n"
-                    "Solicite autorizacion al encargado de creditos."
-                ) % (
-                    credit['partner_name'],
-                    credit['credit_limit'],
-                    credit['currency'],
-                    credit['pending_credit'],
-                    credit['order_amount'],
-                    credit['total_credit'],
-                    credit['exceeded_amount'],
-                ))
-
-        token = _credit_standard_confirmation.set((
+        token = _discount_confirmation.set((
             self.env.cr,
             self.env.uid,
             frozenset(self.ids),
@@ -215,149 +392,148 @@ class SaleOrder(models.Model):
 
         try:
             return super().action_confirm()
-
         finally:
-            _credit_standard_confirmation.reset(token)
+            _discount_confirmation.reset(token)
 
-    def action_generate_credit_code(self):
-        self.ensure_one()
-
-        self.check_access_rights('read')
-        self.check_access_rule('read')
-
-        if self.state not in ('draft', 'sent'):
-            raise UserError(_(
-                "El pedido debe estar en cotizacion "
-                "para generar una autorizacion de credito."
-            ))
-
-        authorization_id, code = self.env[
-            'colorize.credit.authorization'
-        ]._generate_authorization(self)
-
-        return {
-            'type': 'ir.actions.client',
-            'tag': 'display_notification',
-            'params': {
-                'title': _('Autorizacion de credito Colorize'),
-                'message': _(
-                    "Pedido: %s\n"
-                    "Codigo: %s\n"
-                    "Vigencia: 30 minutos."
-                ) % (self.name, code),
-                'type': 'success',
-                'sticky': True,
-            },
-        }
-
-    def action_colorize_confirm(self):
+    def button_approve(self):
         self.ensure_one()
 
         self.check_access_rights('write')
         self.check_access_rule('write')
-
-        if self.state not in ('draft', 'sent'):
-            raise UserError(_(
-                "El pedido ya no esta pendiente."
-            ))
-
-        # Solicitar primero la autorizacion de descuento.
-
-        if self._colorize_prepare_discount():
-            return True
-
-        # Verificar el credito despues del descuento.
-
-        credit = self._get_colorize_credit_data()
-
-        if not credit['requires_authorization']:
-            return self.action_confirm()
-
-        return {
-            'type': 'ir.actions.act_window',
-            'name': _('Autorizacion de credito Colorize'),
-            'res_model': 'colorize.credit.authorization.wizard',
-            'view_mode': 'form',
-            'views': [(
-                self.env.ref(
-                    'colorize_credit_control.view_colorize_credit_authorization_wizard_form'
-                ).id,
-                'form',
-            )],
-            'target': 'new',
-            'context': {
-                'default_order_id': self.id,
-            },
-        }
-
-    def _action_confirm_with_credit_code(self, code):
-        self.ensure_one()
-
-        self.check_access_rights('write')
+        self._discount_lock_order()
         self.check_access_rule('write')
 
-        self.flush_recordset()
+        if not self.env.user.has_group(
+            'sale_order_discount_approval_app.discount_approval_manager'
+        ):
+            raise AccessError(_(
+                "No tiene permiso para autorizar descuentos."
+            ))
 
-        self.env.cr.execute(
-            """
-            SELECT id
-            FROM sale_order
-            WHERE id = %s
-            FOR UPDATE
-            """,
-            (self.id,),
+        if self.state != 'waiting for approval':
+            raise UserError(_(
+                "El pedido no tiene una autorizacion pendiente."
+            ))
+
+        if not self.discount_request_fingerprint:
+            raise UserError(_(
+                "Solicitud anterior al nuevo control. "
+                "Debe revisarse antes de continuar."
+            ))
+
+        assigned = self.discount_request_approver_ids.sudo()
+        current_user = self.env.user.sudo()
+        company = self.company_id.sudo()
+
+        if (
+            company not in current_user.company_ids
+            or not current_user.active
+            or current_user.share
+        ):
+            raise AccessError(_(
+                "No tiene permiso para autorizar en esta compania."
+            ))
+
+        if assigned:
+            if (
+                current_user not in assigned
+                or current_user not in company.colorize_discount_approver_ids
+            ):
+                raise AccessError(_(
+                    "No esta asignado a esta solicitud de descuento."
+                ))
+        elif self.email_id.id != self.env.uid:
+            # Compatibilidad con solicitudes del flujo anterior.
+            raise AccessError(_(
+                "La solicitud fue asignada a otro encargado."
+            ))
+
+        if self.env.uid in (
+            self.discount_request_user_id.id,
+            self.user_id.id,
+        ):
+            raise AccessError(_(
+                "No puede autorizar su propio descuento."
+            ))
+
+        fingerprint = self._discount_fingerprint()
+
+        if fingerprint != self.discount_request_fingerprint:
+            raise UserError(_(
+                "El pedido fue modificado. "
+                "Debe solicitar una nueva autorizacion."
+            ))
+
+        previous_state = self.discount_previous_state
+
+        if previous_state not in ('draft', 'sent'):
+            previous_state = 'draft'
+
+        super(SaleOrder, self).write({
+            'discount_approved': self.env.uid,
+            'discount_approved_at': fields.Datetime.now(),
+            'discount_approval_fingerprint': fingerprint,
+            'discount_request_fingerprint': False,
+            'discount_previous_state': False,
+            'state': previous_state,
+        })
+
+        max_discount = max(
+            (line.discount for line in self.order_line
+             if not line.display_type),
+            default=0.0,
+        )
+        self.message_post(
+            body=(
+                "DESCUENTO AUTORIZADO | COLORIZE. "
+                "Autorizado por: %s. "
+                "Descuento máximo aprobado por línea: %.2f%%."
+            ) % (self.env.user.name, max_discount),
+            message_type='comment',
+            subtype_xmlid='mail.mt_note',
         )
 
-        self.invalidate_recordset()
+        return True
 
+    def action_discount_reset(self):
+        self.ensure_one()
+
+        self.check_access_rights('write')
+        self.check_access_rule('write')
+        self._discount_lock_order()
         self.check_access_rule('write')
 
-        if self.state == 'waiting for approval':
-            return False, _(
-                "El pedido tiene una autorizacion de descuento "
-                "pendiente. Cierre esta ventana y revise el pedido."
-            )
+        if (
+            self.state != 'waiting for approval'
+            or not self.discount_request_fingerprint
+        ):
+            raise UserError(_(
+                "No existe una solicitud nueva para restablecer."
+            ))
 
-        if self.state not in ('draft', 'sent'):
-            return False, _(
-                "El pedido ya no esta disponible "
-                "para su confirmacion."
-            )
+        previous_state = self.discount_previous_state
 
-        # Revisar nuevamente el descuento antes de consumir
-        # el codigo de autorizacion de credito.
+        if previous_state not in ('draft', 'sent'):
+            previous_state = 'draft'
 
-        if self._colorize_prepare_discount():
-            return False, _(
-                "El pedido requiere una nueva autorizacion "
-                "de descuento. Cierre esta ventana "
-                "y revise la solicitud."
-            )
+        values = self._discount_clear_values()
+        values['state'] = previous_state
 
-        valid, message = self.env[
-            'colorize.credit.authorization'
-        ]._validate_authorization(self, code)
+        return super(SaleOrder, self).write(values)
 
-        if not valid:
-            return False, message
+    def cancel_order(self):
+        self.ensure_one()
+        self.check_access_rights('write')
+        self.check_access_rule('write')
+        self._discount_lock_order()
+        self.check_access_rule('write')
 
-        token = _credit_confirmation.set((
-            self.env.cr,
-            self.id,
-            self.env.uid,
-        ))
+        if (
+            self.state == 'waiting for approval'
+            and not self.discount_request_fingerprint
+        ):
+            raise UserError(_(
+                "Este pedido anterior requiere revision manual."
+            ))
 
-        try:
-
-            self.action_confirm()
-
-            if self.state != 'sale':
-                raise UserError(_(
-                    "El pedido no pudo confirmarse. "
-                    "Revise las demas autorizaciones pendientes."
-                ))
-
-        finally:
-            _credit_confirmation.reset(token)
-
-        return True, _("Pedido autorizado y confirmado.")
+        return self.action_cancel()
