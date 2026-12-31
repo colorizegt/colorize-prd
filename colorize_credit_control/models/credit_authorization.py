@@ -492,6 +492,31 @@ class CreditAuthorization(models.Model):
             'code_hash': False,
         })
 
+        # COLORIZE: Registrar la autorizacion de credito validada.
+
+        order.message_post(
+            body=(
+                "CREDITO AUTORIZADO Y VALIDADO | COLORIZE. "
+                "Autorizado por: %s. "
+                "Fecha de autorizacion (UTC): %s. "
+                "Validado por: %s. "
+                "Importe autorizado: %.2f %s. "
+                "Credito excedido autorizado: %.2f %s."
+            ) % (
+                authorization.approved_by.name,
+                fields.Datetime.to_string(
+                    authorization.approved_at
+                ),
+                self.env.user.name,
+                authorization.amount_total,
+                authorization.currency_id.name,
+                authorization.exceeded_amount,
+                authorization.currency_id.name,
+            ),
+            message_type='comment',
+            subtype_xmlid='mail.mt_note',
+        )
+
         return True, _(
             "Autorizacion de credito validada."
         )
