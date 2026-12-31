@@ -1,4 +1,3 @@
-
 # -*- coding: utf-8 -*-
 
 import hashlib
@@ -32,6 +31,31 @@ class SaleOrder(models.Model):
         string='Request to Approve',
         copy=False,
     )
+
+    discount_company_approver_ids = fields.Many2many(
+        'res.users',
+        string='Encargados de autorizar descuentos',
+        compute='_compute_discount_company_approvers',
+        compute_sudo=True,
+        readonly=True,
+    )
+
+    discount_request_approver_ids = fields.Many2many(
+        'res.users',
+        'colorize_order_discount_approver_rel',
+        'order_id',
+        'user_id',
+        string='Encargados de esta solicitud',
+        readonly=True,
+        copy=False,
+    )
+
+    @api.depends('company_id', 'company_id.colorize_discount_approver_ids')
+    def _compute_discount_company_approvers(self):
+        for order in self:
+            order.discount_company_approver_ids = (
+                order.company_id.sudo().colorize_discount_approver_ids
+            )
 
     discount_approved = fields.Many2one(
         'res.users',
@@ -74,7 +98,27 @@ class SaleOrder(models.Model):
             'discount_request_fingerprint',
             'discount_request_user_id',
             'discount_previous_state',
+            'discount_request_approver_ids',
         }
+
+    def _discount_clear_values(self):
+        values = {
+            name: False
+            for name in self._discount_protected_fields()
+        }
+        values['discount_request_approver_ids'] = [(5, 0, 0)]
+        return values
+
+    def _discount_lock_order(self):
+        self.ensure_one()
+        self.flush_recordset()
+        self.env.cr.execute(
+            "SELECT id FROM sale_order WHERE id = %s FOR UPDATE",
+            (self.id,),
+        )
+        if not self.env.cr.fetchone():
+            raise UserError(_("El pedido ya no existe."))
+        self.invalidate_recordset()
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -96,12 +140,29 @@ class SaleOrder(models.Model):
                     raise AccessError(_(
                         "No puede asignar una autorizacion directamente."
                     ))
-                vals[name] = False
+            if vals.get('discount_company_approver_ids'):
+                raise AccessError(_(
+                    "Los autorizadores se configuran en la compania."
+                ))
+            vals.pop('discount_company_approver_ids', None)
+            vals.update(self._discount_clear_values())
+            vals['email_id'] = False
 
         return super().create(vals_list)
 
     def write(self, vals):
-        if self._discount_protected_fields().intersection(vals):
+        if 'email_id' in vals and any(
+            order.email_id.id != (vals['email_id'] or False)
+            for order in self
+        ):
+            raise AccessError(_(
+                "Los autorizadores se configuran en la compania."
+            ))
+
+        if (
+            'discount_company_approver_ids' in vals
+            or self._discount_protected_fields().intersection(vals)
+        ):
             raise AccessError(_(
                 "No puede modificar los datos de autorizacion directamente."
             ))
@@ -137,14 +198,11 @@ class SaleOrder(models.Model):
 
         if vals.get('state') in ('draft', 'sent', 'cancel'):
             vals = dict(vals)
-            vals.update({
-                name: False
-                for name in self._discount_protected_fields()
-            })
+            vals.update(self._discount_clear_values())
 
         return super().write(vals)
 
-    def _discount_fingerprint(self):
+    def _discount_fingerprint(self, request_approver_ids=None):
         self.ensure_one()
 
         data = {
@@ -173,6 +231,12 @@ class SaleOrder(models.Model):
             ],
         }
 
+        # Preserve fingerprints created by the previous, single-approver flow.
+        if request_approver_ids is None:
+            request_approver_ids = self.discount_request_approver_ids.ids
+        if request_approver_ids:
+            data['request_approvers'] = sorted(request_approver_ids)
+
         payload = json.dumps(
             data,
             sort_keys=True,
@@ -183,10 +247,8 @@ class SaleOrder(models.Model):
 
     def _discount_requires_approval(self):
         self.ensure_one()
-
         if not self.company_id.sudo().colorize_discount_control_enabled:
             return False
-
         if (
             self.discount_approved
             and self.discount_approval_fingerprint
@@ -213,6 +275,8 @@ class SaleOrder(models.Model):
 
         self.check_access_rights('write')
         self.check_access_rule('write')
+        self._discount_lock_order()
+        self.check_access_rule('write')
 
         if self.state not in ('draft', 'sent'):
             raise UserError(_(
@@ -222,52 +286,59 @@ class SaleOrder(models.Model):
         if not self._discount_requires_approval():
             return False
 
-        approver = self.email_id.sudo()
+        company = self.company_id.sudo()
+        configured = company.colorize_discount_approver_ids
 
-        if not approver or not approver.active:
+        if not configured:
             raise UserError(_(
-                "Seleccione un encargado de autorizar descuentos."
+                "Configure los encargados de autorizar descuentos "
+                "en el control comercial de esta compania."
             ))
 
-        if self.company_id not in approver.company_ids:
-            raise AccessError(_(
-                "El encargado no pertenece a esta compania."
-            ))
+        eligible = self.env['res.users'].sudo().browse()
 
-        approver_order = self.with_user(
-            approver.id
-        ).with_context(
-            allowed_company_ids=[self.company_id.id]
-        )
+        for approver in configured:
+            if (
+                not approver.active
+                or approver.share
+                or not approver.email
+                or company not in approver.company_ids
+                or approver.id in (self.env.uid, self.user_id.id)
+            ):
+                continue
 
-        if not approver_order.env.user.has_group(
-            'sale_order_discount_approval_app.discount_approval_manager'
-        ):
-            raise AccessError(_(
-                "El usuario seleccionado no puede autorizar descuentos."
-            ))
+            approver_order = self.with_user(approver.id).with_context(
+                allowed_company_ids=[company.id]
+            )
 
-        if approver.id in (
-            self.env.uid, self.user_id.id
-        ):
+            if not approver_order.env.user.has_group(
+                'sale_order_discount_approval_app.discount_approval_manager'
+            ):
+                continue
+
+            try:
+                approver_order.check_access_rights('write')
+                approver_order.check_access_rule('write')
+            except AccessError:
+                continue
+
+            eligible |= approver
+
+        if not eligible:
             raise UserError(_(
-                "La autorizacion debe realizarla otro colaborador."
+                "No hay encargados de descuentos habilitados para "
+                "autorizar este pedido. Revise los permisos y la "
+                "configuracion de la compania. No se permite "
+                "autorizar descuentos propios."
             ))
-
-        if not approver.email:
-            raise UserError(_(
-                "El encargado debe tener un correo electronico."
-            ))
-
-        approver_order.check_access_rights('write')
-        approver_order.check_access_rule('write')
 
         super(SaleOrder, self).write({
             'discount_approved': False,
             'discount_approved_at': False,
             'discount_approval_fingerprint': False,
+            'discount_request_approver_ids': [(6, 0, eligible.ids)],
             'discount_request_fingerprint':
-                self._discount_fingerprint(),
+                self._discount_fingerprint(eligible.ids),
             'discount_request_user_id': self.env.uid,
             'discount_previous_state': self.state,
             'state': 'waiting for approval',
@@ -280,6 +351,11 @@ class SaleOrder(models.Model):
         template.send_mail(
             self.id,
             force_send=False,
+            email_values={
+                'email_to': False,
+                'email_cc': False,
+                'recipient_ids': [(6, 0, eligible.partner_id.ids)],
+            },
         )
 
         return True
@@ -324,6 +400,8 @@ class SaleOrder(models.Model):
 
         self.check_access_rights('write')
         self.check_access_rule('write')
+        self._discount_lock_order()
+        self.check_access_rule('write')
 
         if not self.env.user.has_group(
             'sale_order_discount_approval_app.discount_approval_manager'
@@ -343,7 +421,29 @@ class SaleOrder(models.Model):
                 "Debe revisarse antes de continuar."
             ))
 
-        if self.email_id.id != self.env.uid:
+        assigned = self.discount_request_approver_ids.sudo()
+        current_user = self.env.user.sudo()
+        company = self.company_id.sudo()
+
+        if (
+            company not in current_user.company_ids
+            or not current_user.active
+            or current_user.share
+        ):
+            raise AccessError(_(
+                "No tiene permiso para autorizar en esta compania."
+            ))
+
+        if assigned:
+            if (
+                current_user not in assigned
+                or current_user not in company.colorize_discount_approver_ids
+            ):
+                raise AccessError(_(
+                    "No esta asignado a esta solicitud de descuento."
+                ))
+        elif self.email_id.id != self.env.uid:
+            # Compatibilidad con solicitudes del flujo anterior.
             raise AccessError(_(
                 "La solicitud fue asignada a otro encargado."
             ))
@@ -378,26 +478,17 @@ class SaleOrder(models.Model):
             'state': previous_state,
         })
 
-        # COLORIZE: Registro de autorizacion en el historial.
-
         max_discount = max(
-            (
-                line.discount
-                for line in self.order_line
-                if not line.display_type
-            ),
+            (line.discount for line in self.order_line
+             if not line.display_type),
             default=0.0,
         )
-
         self.message_post(
             body=(
                 "DESCUENTO AUTORIZADO | COLORIZE. "
                 "Autorizado por: %s. "
                 "Descuento máximo aprobado por línea: %.2f%%."
-            ) % (
-                self.env.user.name,
-                max_discount,
-            ),
+            ) % (self.env.user.name, max_discount),
             message_type='comment',
             subtype_xmlid='mail.mt_note',
         )
@@ -408,6 +499,8 @@ class SaleOrder(models.Model):
         self.ensure_one()
 
         self.check_access_rights('write')
+        self.check_access_rule('write')
+        self._discount_lock_order()
         self.check_access_rule('write')
 
         if (
@@ -423,17 +516,17 @@ class SaleOrder(models.Model):
         if previous_state not in ('draft', 'sent'):
             previous_state = 'draft'
 
-        values = {
-            name: False
-            for name in self._discount_protected_fields()
-        }
-
+        values = self._discount_clear_values()
         values['state'] = previous_state
 
         return super(SaleOrder, self).write(values)
 
     def cancel_order(self):
         self.ensure_one()
+        self.check_access_rights('write')
+        self.check_access_rule('write')
+        self._discount_lock_order()
+        self.check_access_rule('write')
 
         if (
             self.state == 'waiting for approval'
