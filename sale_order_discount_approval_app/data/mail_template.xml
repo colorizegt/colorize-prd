@@ -15,7 +15,9 @@
 
             <field name="email_from">{{ object.user_id.email_formatted or user.email_formatted }}</field>
 
-            <field name="email_to">{{ object.email_id.email_formatted }}</field>
+            <field name="email_to" eval="False"/>
+            <field name="email_cc" eval="False"/>
+            <field name="partner_to" eval="False"/>
 
             <field name="subject">COLORIZE - Autorizacion de descuento - {{ object.name }}</field>
 
@@ -28,16 +30,14 @@
                     </h2>
 
                     <p>
-                        Estimado(a)
-                        <strong>
-                            <t t-out="object.email_id.name"/>
-                        </strong>:
+                        Estimados encargados de autorizacion:
                     </p>
 
                     <p>
                         Se ha generado una solicitud de
                         autorizacion de descuento que requiere
-                        su revision.
+                        su revision. Solo es necesaria la aprobacion
+                        de un encargado habilitado.
                     </p>
 
                     <p>
